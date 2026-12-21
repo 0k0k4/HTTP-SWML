@@ -35,36 +35,12 @@ bool ParseSize(const std::string& v, size_t lo, size_t hi, size_t* out) {
     return true;
 }
 
-bool ParseIpv4(const std::string& s, unsigned char out[4]) {
-    int part = 0;
-    size_t i = 0;
-    while (part < 4) {
-        if (i >= s.size() || !isdigit((unsigned char)s[i])) return false;
-        // "0177" is octal for Windows (127): a leading zero is not a plain decimal part.
-        if (s[i] == '0' && i + 1 < s.size() && isdigit((unsigned char)s[i + 1])) return false;
-        unsigned v = 0;
-        size_t digits = 0;
-        while (i < s.size() && isdigit((unsigned char)s[i]) && digits < 4) {
-            v = v * 10 + (unsigned)(s[i] - '0');
-            ++i;
-            ++digits;
-        }
-        if (v > 255) return false;
-        out[part++] = (unsigned char)v;
-        if (part < 4) {
-            if (i >= s.size() || s[i] != '.') return false;
-            ++i;
-        }
-    }
-    return i == s.size();
-}
-
 } // namespace
 
 std::string DefaultConfigText() {
     return "# http mod configuration (edit with the game closed)\n"
-           "# allow_hosts: comma-separated list: * (any), host, *.domain\n"
-           "allow_hosts=*\n"
+           "# allow_hosts: comma-separated list: host, *.domain, or * (empty blocks all)\n"
+           "allow_hosts=\n"
            "max_inflight=16\n"
            "max_per_vm=8\n"
            "rate_per_minute=60\n"
@@ -73,12 +49,12 @@ std::string DefaultConfigText() {
            "threads=4\n"
            "idle_timeout=30\n"
            "# local_network: who may reach localhost and private addresses (192.168.x, 10.x...):\n"
-           "# none, addons (default: not microcontrollers, which workshop vehicles carry), all\n"
-           "local_network=addons\n"
+           "# none (default), addons (not microcontrollers), all\n"
+           "local_network=none\n"
            "log_requests=1\n"
            "# microcontrollers: also give `http` to microcontroller Lua (workshop vehicles\n"
-           "# included). 0 = addon scripts only.\n"
-           "microcontrollers=1\n";
+           "# included). 0 = addon scripts only (default).\n"
+           "microcontrollers=0\n";
 }
 
 bool ParseConfig(const std::string& text, Limits* out, std::string* error) {
@@ -184,30 +160,7 @@ bool HostAllowed(const std::vector<std::string>& patterns, const std::string& ho
 }
 
 bool IsLocalHost(const std::string& host) {
-    if (host == "localhost" || (host.size() > 10 && host.compare(host.size() - 10, 10, ".localhost") == 0))
-        return true;
-    unsigned char a[4];
-    if (ParseIpv4(host, a)) {
-        return a[0] == 0 || a[0] == 10 || a[0] == 127 || (a[0] == 169 && a[1] == 254) ||
-               (a[0] == 172 && a[1] >= 16 && a[1] <= 31) || (a[0] == 192 && a[1] == 168) ||
-               (a[0] == 100 && a[1] >= 64 && a[1] <= 127); // carrier-grade NAT
-    }
-    if (!host.empty() && host[0] == '[') {
-        const std::string h = host.substr(1, host.size() - 2);
-        if (h == "::1" || h == "::") return true;
-        if (h.size() >= 2 && (h.compare(0, 2, "fc") == 0 || h.compare(0, 2, "fd") == 0)) return true; // ULA
-        if (h.size() >= 4 && h.compare(0, 4, "fe80") == 0) return true;                               // link-local
-        if (h.compare(0, 7, "::ffff:") == 0) {                                                       // mapped IPv4
-            unsigned char m[4];
-            return ParseIpv4(h.substr(7), m) ? IsLocalHost(h.substr(7)) : true;
-        }
-        return false;
-    }
-    // Other numeric forms WinHTTP may accept (decimal "2130706433", hex "0x7f.1"...) are
-    // refused rather than guessed.
-    // A host starting with a digit and made only of [0-9a-fx.] is such a form.
-    if (host.empty() || !isdigit((unsigned char)host[0])) return false;
-    return host.find_first_not_of("0123456789abcdefx.") == std::string::npos;
+    return IsBlockedHostLiteral(host);
 }
 
 std::string SafeUrl(const std::string& url) {
@@ -290,15 +243,41 @@ uint64_t Registry::Submit(uint64_t owner, bool microcontroller, const std::strin
     std::lock_guard<std::mutex> lock(mutex_);
     const double now = Now();
     TouchLocked(owner, now);
+    const bool allowLocal =
+        limits_.localNetwork == LocalNetwork::All ||
+        (limits_.localNetwork == LocalNetwork::Addons && !microcontroller);
     if (!HostAllowed(limits_.allowHosts, host)) {
         if (log_) log_("refused " + SafeUrl(url) + " (allow_hosts)");
-        return fail("host not allowed by http.cfg: " + host);
+        return fail(limits_.allowHosts.empty()
+                        ? "no hosts allowed: configure allow_hosts in http settings"
+                        : "host not allowed by allow_hosts setting: " + host);
     }
-    if (IsLocalHost(host) && (limits_.localNetwork == LocalNetwork::None ||
-                              (limits_.localNetwork == LocalNetwork::Addons && microcontroller))) {
+    if (!allowLocal && IsLocalHost(host)) {
         if (log_) log_(std::string("refused ") + SafeUrl(url) + " (local_network)");
-        return fail("local network address not allowed by http.cfg (local_network): " + host);
+        return fail("local network address not allowed by local_network setting: " + host);
     }
+    if (!allowLocal && request.options.insecure) {
+        if (log_) log_(std::string("refused ") + SafeUrl(url) + " (insecure requires local_network)");
+        return fail("insecure TLS is not allowed when local_network forbids local access");
+    }
+    request.options.allowLocal = allowLocal;
+    const auto allowedPatterns = limits_.allowHosts;
+    const Logger logFn = log_;
+    request.options.validateUrl = [allowedPatterns, allowLocal, logFn](const std::string& nextUrl,
+                                                                       std::string* errOut) -> bool {
+        const std::string nextHost = UrlHost(nextUrl);
+        if (!HostAllowed(allowedPatterns, nextHost)) {
+            if (logFn) logFn("refused redirect " + SafeUrl(nextUrl) + " (allow_hosts)");
+            if (errOut) *errOut = "redirect host not allowed by allow_hosts setting: " + nextHost;
+            return false;
+        }
+        if (!allowLocal && IsLocalHost(nextHost)) {
+            if (logFn) logFn("refused redirect " + SafeUrl(nextUrl) + " (local_network)");
+            if (errOut) *errOut = "redirect to local network address blocked by local_network setting: " + nextHost;
+            return false;
+        }
+        return true;
+    };
     if (client_->Count(owner) >= limits_.maxPerVm)
         return fail("too many pending requests for this script (max " + std::to_string(limits_.maxPerVm) +
                     "): call http.poll()");

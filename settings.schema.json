@@ -6,8 +6,8 @@
       "type": "string",
       "section": "http",
       "key": "allow_hosts",
-      "default": "*",
-      "description": "Comma-separated allowed hosts: *, exact host, or *.domain."
+      "default": "",
+      "description": "Comma-separated allowed hosts: exact host, *.domain, or * (empty blocks all requests)."
     },
     {
       "id": "max_inflight",
@@ -85,7 +85,7 @@
       "section": "http",
       "key": "local_network",
       "choices": ["none", "addons", "all"],
-      "default": "addons",
+      "default": "none",
       "description": "Who can reach localhost and private LAN addresses (none, addons, or all)."
     },
     {
@@ -101,7 +101,7 @@
       "type": "bool",
       "section": "http",
       "key": "microcontrollers",
-      "default": true,
+      "default": false,
       "description": "Expose the `http` table to microcontroller Lua scripts in addition to addons."
     }
   ]

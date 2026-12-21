@@ -1,6 +1,7 @@
 // Offline self-test of http_client (no game). Needs tests/test_server.py running.
 //   http_selftest.exe [--port 8780] [--tls-port 8781] [--online]
 #include "../src/http_client.h"
+#include "../src/http_registry.h"
 
 #include <chrono>
 #include <cstdio>
@@ -38,11 +39,13 @@ static std::string Header(const Result& r, const char* name) {
 
 // Submits and waits for the result (up to 30 s).
 static bool Run1(Client& c, const std::string& method, const std::string& url, const std::string& body,
-                 const std::string& options, Result* out, std::string* submitError = nullptr) {
+                 const std::string& options, Result* out, std::string* submitError = nullptr,
+                 bool allowLocal = true) {
     Request req;
     req.method = method;
     req.url = url;
     req.body = body;
+    req.options.allowLocal = allowLocal;
     std::string error;
     if (!ParseOptions(options, &req.options, &error)) {
         printf("    options: %s\n", error.c_str());
@@ -203,6 +206,7 @@ static bool TestCancel() {
     auto c = NewClient(1);
     Request req;
     req.url = Http("/slow?ms=5000");
+    req.options.allowLocal = true;
     std::string error;
     const uint64_t running = c->Submit(req, 7, &error);
     const uint64_t queued = c->Submit(req, 7, &error);
@@ -276,6 +280,7 @@ static bool TestParallel() {
     auto c = NewClient(4);
     Request req;
     req.url = Http("/slow?ms=500");
+    req.options.allowLocal = true;
     std::string error;
     std::vector<uint64_t> ids;
     const auto start = Clock::now();
@@ -305,6 +310,7 @@ static bool TestDestroyBusy() {
         auto c = NewClient(4);
         Request req;
         req.url = Http("/slow?ms=10000");
+        req.options.allowLocal = true;
         std::string error;
         for (int i = 0; i < 10; ++i) CHECK(c->Submit(req, 1, &error), "submit");
         req.url = Http("/drip?count=1000&ms=100");
@@ -318,16 +324,97 @@ static bool TestDestroyBusy() {
     return true;
 }
 
+static bool TestSecurity() {
+    // Blocked literals: loopback, private, link-local, CGNAT, unspecified, multicast, obfuscated, IPv6 mapped/NAT64/6to4.
+    const char* blocked[] = {
+        "localhost", "sub.localhost", "LOCALHOST.",
+        "127.0.0.1", "127.255.255.254", "0.0.0.0", "10.0.0.1", "100.64.0.1",
+        "169.254.169.254", "172.16.0.1", "172.31.255.255", "192.168.1.1",
+        "192.0.2.1", "198.18.0.1", "224.0.0.1", "255.255.255.255",
+        "0177.0.0.1", "2130706433", "0x7f.1",
+        "[::1]", "[::]", "[::ffff:127.0.0.1]", "[::ffff:10.0.0.1]",
+        "[::127.0.0.1]", "[fc00::1]", "[fd12::1]", "[fe80::1%eth0]",
+        "[64:ff9b::127.0.0.1]", "[2002:7f00:0001::]", "[ff02::1]"
+    };
+    for (const char* h : blocked) CHECK(IsBlockedHostLiteral(h), h);
+    const char* pub[] = {
+        "example.com", "93.184.216.34", "8.8.8.8", "172.32.0.1", "100.63.255.255",
+        "[2606:2800:220:1:248:1893:25c8:1946]"
+    };
+    for (const char* h : pub) CHECK(!IsBlockedHostLiteral(h), h);
+
+    // DNS check refuses localhost and loopback literals.
+    std::string pinned, err;
+    bool isV6 = false;
+    CHECK(!ResolveAndValidateHost("localhost", 80, &pinned, &isV6, &err), "dns localhost refused");
+    CHECK(!ResolveAndValidateHost("127.0.0.1", 80, &pinned, &isV6, &err), "dns 127.0.0.1 refused");
+    CHECK(!ResolveAndValidateHost("169.254.169.254", 80, &pinned, &isV6, &err), "dns metadata refused");
+
+    // Client with allowLocal = false refuses loopback, localhost, and insecure TLS.
+    auto c = NewClient();
+    Result r;
+    CHECK(Run1(*c, "GET", Http("/echo"), "", "", &r, nullptr, false), "run local blocked");
+    CHECK(!r.ok && r.code == 0, "127.0.0.1 blocked when allowLocal=false");
+    CHECK(Run1(*c, "GET", "http://localhost:" + std::to_string(g_port) + "/echo", "", "", &r, nullptr, false), "run localhost blocked");
+    CHECK(!r.ok && r.code == 0, "localhost blocked when allowLocal=false");
+    CHECK(Run1(*c, "GET", Https("/echo"), "", "insecure=1", &r, nullptr, false), "run insecure blocked");
+    CHECK(!r.ok && r.code == 0, "insecure blocked when allowLocal=false");
+
+    // Redirect URL resolution.
+    std::string next;
+    CHECK(ResolveRedirectUrl("https://example.com/a/b?x=1", "/c", &next) && next == "https://example.com/c", "root rel");
+    CHECK(ResolveRedirectUrl("https://example.com/a/b", "c#frag", &next) && next == "https://example.com/a/c", "dir rel");
+    CHECK(ResolveRedirectUrl("https://example.com/a", "//other.com/x", &next) && next == "https://other.com/x", "scheme rel");
+    CHECK(!ResolveRedirectUrl("https://example.com/a", "http://evil\r\n/x", &next), "crlf redirect rejected");
+
+    // Manual redirect revalidation hook blocks a 302 target.
+    {
+        Request req;
+        req.method = "GET";
+        req.url = Http(("/redirect?to=" + Http("/echo")).c_str());
+        req.options.allowLocal = true;
+        req.options.validateUrl = [](const std::string&, std::string* e) {
+            if (e) *e = "blocked by test policy";
+            return false;
+        };
+        const uint64_t id = c->Submit(req, 9, &err);
+        CHECK(id != 0, "submit redirect test");
+        const auto start = Clock::now();
+        while (!c->Take(id, &r) && Seconds(start) < 10) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        CHECK(!r.ok && r.error.find("blocked by test policy") != std::string::npos, "redirect revalidation enforced");
+    }
+
+    // Safe defaults in Registry.
+    {
+        Limits def;
+        CHECK(def.allowHosts.empty(), "default allow_hosts empty");
+        CHECK(def.localNetwork == LocalNetwork::None, "default local_network none");
+        CHECK(!def.microcontrollers, "default microcontrollers off");
+        Registry reg;
+        std::string rerr;
+        CHECK(reg.Submit(1, false, "GET", "https://example.com/", "", "", &rerr) == 0, "registry denies by default");
+        Limits lan;
+        lan.allowHosts = {"*"};
+        lan.localNetwork = LocalNetwork::None;
+        reg.Configure(lan);
+        CHECK(reg.Submit(1, false, "GET", Http("/echo"), "", "", &rerr) == 0, "registry blocks local");
+        CHECK(reg.Submit(1, false, "GET", "https://example.com/", "", "insecure=1", &rerr) == 0, "registry blocks insecure");
+    }
+    return true;
+}
+
 static bool TestOnline() {
     auto c = NewClient();
     Result r;
-    CHECK(Run1(*c, "GET", "https://httpbin.org/get?stormfabric=1", "", "timeout=30", &r), "get");
+    CHECK(Run1(*c, "GET", "https://httpbin.org/get?stormfabric=1", "", "timeout=30", &r, nullptr, false), "get");
     printf("    httpbin get: ok=%d status=%d %s\n", r.ok, r.status, r.ok ? "" : r.error.c_str());
     CHECK(r.ok && r.status == 200 && r.body.find("stormfabric") != std::string::npos, "httpbin get");
-    CHECK(Run1(*c, "POST", "https://httpbin.org/post", "{\"from\":\"stormfabric\"}", "timeout=30", &r), "post");
+    CHECK(Run1(*c, "POST", "https://httpbin.org/post", "{\"from\":\"stormfabric\"}", "timeout=30", &r, nullptr, false), "post");
     CHECK(r.ok && r.status == 200 && r.body.find("\"from\": \"stormfabric\"") != std::string::npos, "httpbin post json");
-    CHECK(Run1(*c, "GET", "https://example.com/", "", "timeout=30", &r), "example.com");
+    CHECK(Run1(*c, "GET", "https://example.com/", "", "timeout=30", &r, nullptr, false), "example.com");
     CHECK(r.ok && r.status == 200 && r.body.find("Example Domain") != std::string::npos, "example.com");
+    CHECK(Run1(*c, "GET", "http://example.com/", "", "timeout=30", &r, nullptr, false), "example.com http pinned");
+    CHECK(r.ok && r.status == 200 && r.body.find("Example Domain") != std::string::npos, "example.com http pinned");
     return true;
 }
 
@@ -365,6 +452,7 @@ int main(int argc, char** argv) {
     Run("network errors", TestNetworkErrors);
     Run("validation + options", TestValidation);
     Run("parallel pool", TestParallel);
+    Run("security + ssrf guards", TestSecurity);
     Run("destroy while busy", TestDestroyBusy);
     if (online) Run("online (httpbin.org, example.com)", TestOnline);
     printf("\n%d passed, %d failed\n", g_passed, g_failed);

@@ -32,10 +32,20 @@ struct Options {
     uint32_t timeoutMs = 15000;        // whole request, from the start of its execution
     bool insecure = false;             // https: accept invalid/self-signed certificates
     Proxy proxy = Proxy::Auto;
-    bool followRedirects = true;       // never from https to http (WinHTTP policy)
+    bool followRedirects = true;       // manual hops: never https->http, revalidated on every hop
     size_t maxResponseBytes = 1048576; // decoded body limit; 0 = the client's limit
     bool wantHeaders = true;           // false: do not collect response headers
+    bool allowLocal = false;           // false: block local/private IPs (DNS checked, no proxy, no insecure)
+    std::function<bool(const std::string& url, std::string* error)> validateUrl; // checked on every redirect hop
 };
+
+// Security helpers shared with Registry and self-tests (Winsock ws2_32).
+bool IsBlockedHostLiteral(const std::string& host);
+bool IsBlockedIpLiteral(const std::wstring& ip);
+bool IsBlockedSockaddr(const void* addr, int addrLen);
+bool ResolveAndValidateHost(const std::string& host, uint16_t port, std::string* outPinnedIp,
+                            bool* outIsIpv6, std::string* error);
+bool ResolveRedirectUrl(const std::string& baseUrl, const std::string& location, std::string* outUrl);
 
 // Parses "key=value;key=value". Keys: header (repeatable), content_type, timeout (1..120
 // seconds), insecure (0|1), proxy (auto|direct|system), redirects (0|1), max_bytes,

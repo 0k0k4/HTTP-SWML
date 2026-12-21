@@ -621,7 +621,6 @@ httpc::Limits LoadLimits() {
                 limits.allowHosts.push_back(std::move(h));
             }
         }
-        if (limits.allowHosts.empty()) limits.allowHosts.push_back("*");
     }
     limits.maxInflight = static_cast<size_t>(swml2::integer(L"http", L"max_inflight", 16, 1, 256));
     limits.maxPerVm = static_cast<size_t>(swml2::integer(L"http", L"max_per_vm", 8, 1, 64));
@@ -632,12 +631,12 @@ httpc::Limits LoadLimits() {
     limits.idleSeconds = static_cast<double>(swml2::integer(L"http", L"idle_timeout", 30, 5, 600));
     std::wstring local_w;
     if (swml2::setting(L"http", L"local_network", local_w) == SWML_OK) {
-        if (local_w == L"none") limits.localNetwork = httpc::LocalNetwork::None;
-        else if (local_w == L"all") limits.localNetwork = httpc::LocalNetwork::All;
-        else limits.localNetwork = httpc::LocalNetwork::Addons;
+        if (local_w == L"all") limits.localNetwork = httpc::LocalNetwork::All;
+        else if (local_w == L"addons") limits.localNetwork = httpc::LocalNetwork::Addons;
+        else limits.localNetwork = httpc::LocalNetwork::None;
     }
     limits.logRequests = swml2::boolean(L"http", L"log_requests", true);
-    limits.microcontrollers = swml2::boolean(L"http", L"microcontrollers", true);
+    limits.microcontrollers = swml2::boolean(L"http", L"microcontrollers", false);
     return limits;
 }
 

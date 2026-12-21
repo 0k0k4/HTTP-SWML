@@ -19,7 +19,7 @@ namespace httpc {
 enum class LocalNetwork { None, Addons, All };
 
 struct Limits {
-    std::vector<std::string> allowHosts{"*"}; // "*", "host", "*.domain"
+    std::vector<std::string> allowHosts; // empty = deny all; "host", "*.domain", or "*"
     size_t maxInflight = 16;          // requests not yet returned, all scripts together
     size_t maxPerVm = 8;              // requests not yet returned, per script VM
     size_t ratePerMinute = 60;        // requests started per VM and per minute
@@ -27,9 +27,9 @@ struct Limits {
     size_t maxBodyBytes = 1048576;
     int threads = 4;
     double idleSeconds = 30;          // a VM that made no call for this long loses its requests
-    LocalNetwork localNetwork = LocalNetwork::Addons;
+    LocalNetwork localNetwork = LocalNetwork::None;
     bool logRequests = true;
-    bool microcontrollers = true;     // also expose the library to microcontroller Lua
+    bool microcontrollers = false;    // also expose the library to microcontroller Lua
 };
 
 // "key=value" lines; '#' starts a comment. Unknown keys are errors.
