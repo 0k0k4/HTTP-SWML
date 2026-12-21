@@ -1,0 +1,11 @@
+build/
+out/
+.vs/
+*.dll
+*.zip
+*.lib
+*.exp
+*.obj
+*.pdb
+*.user
+tests/certs/

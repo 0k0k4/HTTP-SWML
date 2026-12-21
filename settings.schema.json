@@ -1,0 +1,108 @@
+{
+  "version": 1,
+  "settings": [
+    {
+      "id": "allow_hosts",
+      "type": "string",
+      "section": "http",
+      "key": "allow_hosts",
+      "default": "*",
+      "description": "Comma-separated allowed hosts: *, exact host, or *.domain."
+    },
+    {
+      "id": "max_inflight",
+      "type": "int",
+      "section": "http",
+      "key": "max_inflight",
+      "min": 1,
+      "max": 256,
+      "default": 16,
+      "description": "Maximum unfinished requests across all Lua scripts."
+    },
+    {
+      "id": "max_per_vm",
+      "type": "int",
+      "section": "http",
+      "key": "max_per_vm",
+      "min": 1,
+      "max": 64,
+      "default": 8,
+      "description": "Maximum unfinished requests per Lua VM."
+    },
+    {
+      "id": "rate_per_minute",
+      "type": "int",
+      "section": "http",
+      "key": "rate_per_minute",
+      "min": 1,
+      "max": 6000,
+      "default": 60,
+      "description": "Maximum requests started per Lua VM per minute."
+    },
+    {
+      "id": "max_response_bytes",
+      "type": "int",
+      "section": "http",
+      "key": "max_response_bytes",
+      "min": 1024,
+      "max": 16777216,
+      "default": 1048576,
+      "description": "Maximum response body size in bytes."
+    },
+    {
+      "id": "max_body_bytes",
+      "type": "int",
+      "section": "http",
+      "key": "max_body_bytes",
+      "min": 1024,
+      "max": 16777216,
+      "default": 1048576,
+      "description": "Maximum request body size in bytes."
+    },
+    {
+      "id": "threads",
+      "type": "int",
+      "section": "http",
+      "key": "threads",
+      "min": 1,
+      "max": 16,
+      "default": 4,
+      "description": "Number of concurrent WinHTTP worker threads."
+    },
+    {
+      "id": "idle_timeout",
+      "type": "int",
+      "section": "http",
+      "key": "idle_timeout",
+      "min": 5,
+      "max": 600,
+      "default": 30,
+      "description": "Seconds without polling before a script VM's requests are dropped."
+    },
+    {
+      "id": "local_network",
+      "type": "enum",
+      "section": "http",
+      "key": "local_network",
+      "choices": ["none", "addons", "all"],
+      "default": "addons",
+      "description": "Who can reach localhost and private LAN addresses (none, addons, or all)."
+    },
+    {
+      "id": "log_requests",
+      "type": "bool",
+      "section": "http",
+      "key": "log_requests",
+      "default": true,
+      "description": "Log each request (method, scheme, host, and port only; never paths, headers, or bodies)."
+    },
+    {
+      "id": "microcontrollers",
+      "type": "bool",
+      "section": "http",
+      "key": "microcontrollers",
+      "default": true,
+      "description": "Expose the `http` table to microcontroller Lua scripts in addition to addons."
+    }
+  ]
+}
